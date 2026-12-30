@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en" data-theme="dark"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Qaza Namaz Calendar</title>
+<meta name="claude:search" content="A Qaza namaz tracker. Pick a day of the calendar and tick Fajr, Zuhr, Asr, Maghrib, Isha and Witr for that same date in each past year. A month grid and totals show progress.">
+<link href="https://fonts.googleapis.com/css2?family=Amiri:wght@700&display=swap" rel="stylesheet">
+<meta name="theme-color" content="#0c1a15">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-title" content="Qaza">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f3f7f5;--card:#fff;--ink:#13291f;--mute:#567065;--line:#cfded6;--green:#0f6b4b;--on:#fff}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0c1a15;--card:#132720;--ink:#e6f1ec;--mute:#93ada1;--line:#27443a;--green:#4cc596;--on:#062017}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0c1a15;--card:#132720;--ink:#e6f1ec;--mute:#93ada1;--line:#27443a;--green:#4cc596;--on:#062017}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px 12px 40px}
+h1{font:700 28px/1.2 Amiri,serif;margin:0}
+p{margin:4px 0 10px;color:var(--mute)}
+progress{width:100%;height:8px;accent-color:var(--green)}
+.nav{display:flex;gap:8px;margin:12px 0 8px}
+button,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px}
+button{cursor:pointer}button:disabled{opacity:.5}
+.nav select{flex:1}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cal button{padding:7px 0;background:linear-gradient(to top,color-mix(in srgb,var(--green) 40%,var(--card)) var(--f),var(--card) var(--f))}
+.cal button.sel{outline:3px solid var(--green)}
+h2{font:700 21px Amiri,serif;margin:18px 0 6px}
+.row{display:grid;grid-template-columns:44px repeat(6,1fr);gap:4px;margin-bottom:4px;align-items:center;text-align:center}
+.row small{font-size:11px;color:var(--mute);line-height:1.2}
+.row button{height:40px;padding:0;font-weight:700}
+.row button[aria-pressed="true"]{background:var(--green);border-color:var(--green);color:var(--on)}
+.years{display:flex;gap:8px;align-items:center;margin-top:16px}
+#login input,#login button{display:block;width:100%;margin-bottom:8px;font:16px system-ui;padding:12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+</style></head><body><main><div id="login" hidden><h1>Qaza Namaz</h1><p>Sign in to see your record.</p>
+<input id="email" type="email" placeholder="Email" autocomplete="username" aria-label="Email"><input id="pass" type="password" placeholder="Password" autocomplete="current-password" aria-label="Password">
+<button id="signin">Sign in</button><p id="err" role="alert"></p></div><div id="app" hidden>
+<h1>Qaza Namaz Calendar</h1>
+<p id="total"></p><progress id="bar" max="1" value="0"></progress>
+<button id="missed"></button>
+<p id="status" role="status">Loading your ticks…</p>
+<div class="nav"><button id="prev" aria-label="Previous day">‹</button><select id="month" aria-label="Month"></select><button id="next" aria-label="Next day">›</button></div>
+<div class="cal" id="cal"></div>
+<h2 id="title"></h2>
+<div id="rows"></div>
+<div class="years">Qaza years <select id="from" aria-label="First year"></select> to <select id="to" aria-label="Last year"></select></div>
+<div class="years"><button id="backup">Back up</button><button id="restore">Restore</button><input id="file" type="file" hidden></div>
+<p>Fard rakats: Fajr 2, Zuhr 4, Asr 4, Maghrib 3, Isha 4, plus Witr 3 (wajib in Hanafi fiqh).</p>
+<button id="signout">Sign out</button></div></main>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,signInWithEmailAndPassword,onAuthStateChanged,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {initializeFirestore,persistentLocalCache,collection,doc,setDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const app=initializeApp({apiKey:"AIzaSyBK-2OBe_MoJm1gOPLn4bf8rBDVFkyruzo",authDomain:"qazanamaz-b5ef4.firebaseapp.com",projectId:"qazanamaz-b5ef4",storageBucket:"qazanamaz-b5ef4.firebasestorage.app",messagingSenderId:"779819299356",appId:"1:779819299356:web:7f7151b61a5fd465e6e5d9"});
+const auth=getAuth(app),db=initializeFirestore(app,{localCache:persistentLocalCache()});
+let uid=null,stop=null;
+const M=["January","February","March","April","May","June","July","August","September","October","November","December"];
+const P=[["Fajr",2],["Zuhr",4],["Asr",4],["Magh",3],["Isha",4],["Witr",3]];
+const $=id=>document.getElementById(id),KEY="qaza-v1";
+let data={},ready=false,col=null,from=2013,to=2026;
+const now=new Date();
+let m=now.getFullYear()<2027?0:now.getMonth(),d=now.getFullYear()<2027?1:now.getDate();
+const docId=(y,mo)=>"m"+y+"-"+(mo+1);
+const mask=(y,mo,day)=>(data[docId(y,mo)]||{})[day]||0;
+const bits=n=>{let c=0;while(n){c+=n&1;n>>=1}return c};
+const days=mo=>mo===1?29:new Date(2025,mo+1,0).getDate();
+const has=(y,mo,day)=>new Date(y,mo,day).getMonth()===mo;
+function render(){
+  let done=0,all=0;
+  for(let y=from;y<=to;y++)for(let mo=0;mo<12;mo++){
+    const len=new Date(y,mo+1,0).getDate();all+=len*6;
+    for(let x=1;x<=len;x++)done+=bits(mask(y,mo,x));
+  }
+  $("total").textContent=done.toLocaleString()+" of "+all.toLocaleString()+" prayers done, "+(all-done).toLocaleString()+" left";
+  $("bar").value=done/all;
+  let miss=0,first=null;const t=new Date();t.setHours(0,0,0,0);
+  for(let c=new Date(2027,0,1);c<t&&c.getFullYear()===2027;c.setDate(c.getDate()+1)){
+    const n=6-bits(mask(2027,c.getMonth(),c.getDate()));
+    if(n){miss+=n;first=first||[c.getMonth(),c.getDate()]}
+  }
+  $("missed").textContent="Missed in 2027: "+miss+(miss?" (show first)":"");
+  $("missed").onclick=()=>{if(first){[m,d]=first;render()}};
+  $("month").value=m;
+  $("cal").replaceChildren(...Array.from({length:days(m)},(_,i)=>{
+    const x=i+1,b=document.createElement("button");let got=0,max=0;
+    for(let y=from;y<=to;y++)if(has(y,m,x)){got+=bits(mask(y,m,x));max+=6}
+    b.textContent=x;b.style.setProperty("--f",(max?got/max*100:0)+"%");
+    if(x===d)b.className="sel";
+    b.onclick=()=>{d=x;render()};return b}));
+  $("title").textContent=d+" "+M[m];
+  const head=document.createElement("div");head.className="row";
+  head.innerHTML="<small>Year</small>"+P.map(p=>"<small>"+p[0]+"<br>"+p[1]+"</small>").join("");
+  const rows=[head];
+  for(const y of [...Array.from({length:to-from+1},(_,k)=>from+k),2027]){
+    if(!has(y,m,d))continue;
+    const r=document.createElement("div");r.className="row";
+    const l=document.createElement("b");l.textContent=y;if(y===2027){l.append(document.createElement("br"),"Adda");r.style.marginTop="12px"}r.append(l);
+    P.forEach((p,i)=>{
+      const b=document.createElement("button"),on=!!(mask(y,m,d)&1<<i);
+      b.textContent=on?"✓":"";b.setAttribute("aria-pressed",on);b.disabled=!ready||(y===2027&&new Date(y,m,d)>new Date());
+      b.setAttribute("aria-label",p[0]+" "+d+" "+M[m]+" "+y);
+      b.onclick=()=>toggle(y,m,d,i);r.append(b)});
+    rows.push(r);
+  }
+  $("rows").replaceChildren(...rows);
+}
+function save(id,day){
+  setDoc(doc(db,"users",uid,"months",id),{[day]:data[id][day]},{merge:true})
+    .catch(()=>{$("status").textContent="Not saved online. Check your Firestore rules."});
+}
+function toggle(y,mo,day,i){
+  const id=docId(y,mo);
+  data[id]={...data[id],[day]:mask(y,mo,day)^1<<i};
+  save(id,day);render();
+}
+function start(){
+  if("serviceWorker"in navigator&&location.protocol==="https:")navigator.serviceWorker.register("sw.js");
+  onAuthStateChanged(auth,u=>{
+    if(stop)stop();stop=null;data={};ready=false;uid=u&&u.uid;
+    $("login").hidden=!!u;$("app").hidden=!u;
+    if(!u)return;
+    $("status").textContent="Loading your ticks…";render();
+    stop=onSnapshot(collection(db,"users",uid,"months"),{includeMetadataChanges:true},q=>{
+      data={};q.docs.forEach(x=>data[x.id]={...x.data()});
+      ready=ready||!q.metadata.fromCache||!q.empty;
+      $("status").textContent=!ready?"Connect to the internet once to load your ticks.":q.metadata.hasPendingWrites?"Saved on phone, waiting to sync":q.metadata.fromCache?"Offline copy":"Saved online";
+      render();
+    },()=>{$("status").textContent="Can’t read your record. Check your Firestore rules."});
+  });
+}
+$("signin").onclick=async()=>{
+  $("err").textContent="";
+  try{await signInWithEmailAndPassword(auth,$("email").value.trim(),$("pass").value);$("pass").value=""}
+  catch(e){$("err").textContent="Sign-in failed. Check your email, password and internet."}
+};
+$("signout").onclick=()=>signOut(auth);
+$("backup").onclick=async()=>{
+  const f=new File([JSON.stringify(data)],"qaza-backup-"+new Date().toISOString().slice(0,10)+".txt",{type:"text/plain"});
+  if(navigator.canShare&&navigator.canShare({files:[f]})){try{await navigator.share({files:[f]});return}catch(e){if(e.name==="AbortError")return}}
+  const a=document.createElement("a");a.href=URL.createObjectURL(f);a.download=f.name;a.click();
+};
+$("restore").onclick=()=>$("file").click();
+$("file").onchange=async()=>{
+  const f=$("file").files[0];if(!f||!ready)return;
+  try{
+    const inc=JSON.parse(await f.text());
+    if(!Object.keys(inc).every(k=>/^m\d{4}-\d{1,2}$/.test(k)))throw 0;
+    for(const k in inc){data[k]=data[k]||{};for(const day in inc[k])data[k][day]=(data[k][day]||0)|inc[k][day]}
+    for(const k in inc)setDoc(doc(db,"users",uid,"months",k),data[k],{merge:true});
+    render();$("status").textContent="Backup restored";
+  }catch(e){$("status").textContent="That file isn’t a Qaza backup."}
+  $("file").value="";
+};
+M.forEach((n,i)=>$("month").add(new Option(n,i)));
+for(let y=2010;y<=2026;y++){$("from").add(new Option(y,y));$("to").add(new Option(y,y))}
+$("from").value=from;$("to").value=to;
+$("from").onchange=$("to").onchange=()=>{from=+$("from").value;to=Math.max(from,+$("to").value);$("to").value=to;
+  try{localStorage.setItem(KEY+"-years",from+","+to)}catch(e){}render()};
+try{const s=localStorage.getItem(KEY+"-years");if(s){[from,to]=s.split(",").map(Number);to=Math.min(to,2026);$("from").value=from;$("to").value=to}}catch(e){}
+$("month").onchange=()=>{m=+$("month").value;d=1;render()};
+function step(n){d+=n;if(d>days(m)){m=(m+1)%12;d=1}else if(d<1){m=(m+11)%12;d=days(m)}render()}
+$("prev").onclick=()=>step(-1);$("next").onclick=()=>step(1);
+start();
+</script></body></html>
